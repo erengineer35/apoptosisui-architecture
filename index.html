@@ -593,16 +593,75 @@
     const kernelProxy = new THREE.Mesh(new THREE.SphereGeometry(320, 8, 8), new THREE.MeshBasicMaterial({ visible: false }));
     kernelProxy.position.set(filterX, 0, 0);
     scene.add(kernelProxy);
-    addInteractive(kernelProxy, 'POST-PROCESS', 'Morphological Filtering',
-        `<span>Kernel:</span> 5×5 Ellipse<br><span>Op:</span> MORPH_OPEN → MORPH_CLOSE<br><span>Component:</span> min 500 px cleanup<br><span>Fill:</span> 7×7 kernel, max 50 iter<br><span>Classes:</span> bg=black · healthy=green · affected=blue · irrel=red`);
+    addInteractive(kernelProxy, 'POST-PROCESS', 'Morphological Filter',
+        `<span>Kernel:</span> 5×5 Ellipse<br><span>Op:</span> MORPH_OPEN → MORPH_CLOSE<br><span>Purpose:</span> remove speckle / merge fragments<br><span>Classes:</span> bg=black · healthy=green · affected=blue · irrel=red`);
 
     line(new THREE.Vector3(maskX + 10, 0, 0), new THREE.Vector3(filterX - 420, 0, 0), 0x1e3a5f, 0.6);
 
     // ═══════════════════════════════════════════════════════════════
-    // 06 · HÜCRE KANTİFİKASYONU
+    // 06 · MASKE İYİLEŞTİRME
+    // Component cleanup → hole fill → distance transform
+    // ═══════════════════════════════════════════════════════════════
+    // ── Ek post-processing düğümleri (reasoning ile aynı stil) ──
+    function postProcNode(label, sub, x, y, color, badge, title, info) {
+        const W = 380, H = 110;
+        const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+        const ctx = cv.getContext('2d');
+        const g = ctx.createLinearGradient(0, 0, 0, H);
+        g.addColorStop(0, 'rgba(8,14,30,0.97)'); g.addColorStop(1, 'rgba(4,8,20,0.97)');
+        ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+        ctx.fillStyle = '#' + color.toString(16).padStart(6, '0');
+        ctx.fillRect(0, H - 4, W, 4);
+        ctx.strokeStyle = '#' + color.toString(16).padStart(6, '0');
+        ctx.lineWidth = 2; ctx.strokeRect(1, 1, W - 2, H - 2);
+        ctx.fillStyle = '#ffffff';
+        ctx.font = 'bold 26px "Segoe UI", sans-serif';
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(label, W / 2, H / 2 - 14);
+        ctx.fillStyle = '#' + color.toString(16).padStart(6, '0');
+        ctx.font = '17px "Cascadia Mono", monospace';
+        ctx.fillText(sub, W / 2, H / 2 + 20);
+
+        const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(cv), transparent: true, depthWrite: false }));
+        sp.scale.set(420, 122, 1);
+        sp.position.set(x, y, 0);
+        scene.add(sp);
+
+        const proxy = new THREE.Mesh(new THREE.BoxGeometry(420, 122, 20), new THREE.MeshBasicMaterial({ visible: false }));
+        proxy.position.set(x, y, 0);
+        scene.add(proxy);
+        addInteractive(proxy, badge, title, info);
+        return { x, y, z: 0 };
+    }
+
+    const PP_GAP = 650;
+    const pp1X = filterX + 700;
+    const pp2X = pp1X + PP_GAP;
+    const pp3X = pp2X + PP_GAP;
+
+    billboard('Mask Refinement', (pp1X + pp3X) / 2, 520, 0, 'Component Cleanup · Hole Fill · Distance Transform');
+
+    const pp1 = postProcNode('Component Cleanup', 'remove blobs < 500 px',
+        pp1X, 0, 0x22c55e, 'POST-PROCESS', 'Component Cleanup',
+        `<span>Op:</span> connected_components per class<br><span>Threshold:</span> min 500 px<br><span>Purpose:</span> drop speckle / noise blobs<br><span>Effect:</span> cleaner per-class mask before fill`);
+
+    const pp2 = postProcNode('Hole Fill', '7×7 kernel · max 50 iter',
+        pp2X, 0, 0xfbbf24, 'POST-PROCESS', 'Hole Fill',
+        `<span>Kernel:</span> 7×7<br><span>Iter:</span> max 50<br><span>Rule:</span> irrelevant pixels surrounded by healthy → reclassified healthy<br><span>Purpose:</span> close interior gaps in healthy regions`);
+
+    const pp3 = postProcNode('Distance Transform', 'L2 · cell_mask = c1∪c2∪c3',
+        pp3X, 0, 0xa855f7, 'POST-PROCESS', 'Distance Transform',
+        `<span>Op:</span> cv2.distanceTransform (L2)<br><span>Input:</span> cell_mask = union of class 1 | 2 | 3<br><span>Output:</span> distance map → watershed markers<br><span>Next:</span> peak_local_max, min_dist=8`);
+
+    reasonArrow(pp1, pp2, 0xfbbf24);
+    reasonArrow(pp2, pp3, 0xa855f7);
+    line(new THREE.Vector3(filterX + 320, 0, 0), new THREE.Vector3(pp1X - 210, 0, 0), 0x22c55e, 0.6);
+
+    // ═══════════════════════════════════════════════════════════════
+    // 07 · HÜCRE KANTİFİKASYONU
     // Distance transform → peak markers → watershed → 477 hücre
     // ═══════════════════════════════════════════════════════════════
-    const waterX = filterX + 2200;
+    const waterX = filterX + 2900;
     billboard('Cell Quantification', waterX, 520, 0, 'Watershed — 477 cells · μ=12485 px²');
 
     const cellGroup = new THREE.Group();
@@ -662,12 +721,12 @@
     scene.add(waterProxy);
     addInteractive(waterProxy, 'WATERSHED', 'Watershed Quantification',
         `<span>cell_mask: union of class 1 | 2 | 3<br><span>Markers:</span> peak_local_max, min_dist=8<br><span>Cell count:</span> <param>477</param> (count) / <param>481</param> (area)<br><span>Healthy:</span> 474 · Irrelevant: 7 · Affected: 0<br><span>Area μ:</span> 12 485 px² · σ: 16 977 px²`);
-    line(new THREE.Vector3(filterX, 0, 0), new THREE.Vector3(waterX - 380, 0, 0), 0x1e3a5f, 0.6);
+    line(new THREE.Vector3(pp3X + 210, 0, 0), new THREE.Vector3(waterX - 380, 0, 0), 0xa855f7, 0.6);
 
     const metricsX = waterX; // 07 kaldırıldı, reasoning bloğu waterX'ten devam eder
 
     // ═══════════════════════════════════════════════════════════════
-    // 08 · SEMANTIC AKIL YÜRÜTME
+    // 08 · SEMANTİK AKIL YÜRÜTME
     // metrics → concepts → rules → conclusion (akış grafiği)
     // ═══════════════════════════════════════════════════════════════
     const reasonX = metricsX + 2200;
@@ -760,7 +819,7 @@
 
 
     // ═══════════════════════════════════════════════════════════════
-    // 09 · ÇIKARIM & TESLİMAT
+    // 09 · ÇIKTI & TESLİMAT
     // results.json · PDF rapor · WPF UI güncelleme
     // ═══════════════════════════════════════════════════════════════
     const uiX = col4 + 2200;  // 07 → 08 arası eşit aralık
@@ -918,16 +977,17 @@
     // ── Sonraki bölüm grupları (koordinat değişkenlerini kullan) ──────────────
     // Başlık dominant şekil (maskGrid @ filterX-200) üstüne hizalı
     groupHeader('05 · Mask Post-Processing', filterX - 660, filterX + 260, 0x22c55e);
+    groupHeader('06 · Mask Refinement', pp1X - 260, pp3X + 260, 0xfbbf24);
     groupHeader(
-        '06 · Cell Quantification',
+        '07 · Cell Quantification',
         waterX - 520,
         waterX  + 520,
         0x0ea5e9
     );
     
-    groupHeader('07 · Reasoning Pipeline', reasonX - 260, col4 + 260, 0xa855f7);
+    groupHeader('08 · Reasoning Pipeline', reasonX - 260, col4 + 260, 0xa855f7);
     // Şekil merkezi = (docs uiX-200 + screen uiX+280) / 2 = uiX+40
-    groupHeader('08 · Inference & Delivery', uiX - 650, uiX + 730, 0xec4899);
+    groupHeader('09 · Inference & Delivery', uiX - 650, uiX + 730, 0xec4899);
 
     // ─── TÜM SAHNEYİ MERKEZLE ─────────────────────────────────────────────────
     const offsetX = -uiX / 2;
